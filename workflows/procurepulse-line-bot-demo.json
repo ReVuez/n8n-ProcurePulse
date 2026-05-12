@@ -1,0 +1,313 @@
+{
+  "name": "ProcurePulse - LINE Bot with Ollama AI and Flex Table",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "procurepulse-line-webhook",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        160
+      ],
+      "id": "b92e2189-ff6e-41bf-aef1-cddc765d0444",
+      "name": "LINE Webhook",
+      "webhookId": "procurepulse-line-webhook-demo"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst event = body.events?.[0] || {};\nconst text = String(event.message?.text || '').trim();\nconst lower = text.toLowerCase();\n\nfunction helpText() {\n  return [\n    'สวัสดีค่ะ 👋',\n    'ฉันคือ ProcurePulse Bot ผู้ช่วยตรวจสอบข้อมูล PR / PO / eProNo',\n    '',\n    'คำสั่งที่ใช้ได้:',\n    '/status <เลข PR, PO หรือ eProNo>',\n    '/detail <เลข PR, PO หรือ eProNo>',\n    '/table <เลข PR, PO หรือ eProNo>',\n    '/help',\n    '/support',\n    '',\n    'Demo examples:',\n    '/status 2000000001',\n    '/detail 4500000001',\n    '/table AA12345678'\n  ].join('\\n');\n}\n\nfunction extractReference(input) {\n  const cleaned = String(input || '').replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim();\n  const eProNo = cleaned.match(/\\b(?:AA|AO)(?:\\d{8}|\\d{12})\\b/i);\n  const pr = cleaned.match(/\\b2\\d{9}\\b/);\n  const po = cleaned.match(/\\b45\\d{8}\\b/);\n  if (eProNo) return { ref_type: 'eProNo', ref_value: eProNo[0].toUpperCase() };\n  if (pr) return { ref_type: 'PR', ref_value: pr[0] };\n  if (po) return { ref_type: 'PO', ref_value: po[0] };\n  return { ref_type: null, ref_value: null };\n}\n\nconst commandMatch = lower.match(/^\\/(start|help|status|detail|table|support)(?:\\s+(.+))?$/i);\nconst command = commandMatch?.[1]?.toUpperCase() || null;\nconst commandArg = commandMatch?.[2] || text;\nconst { ref_type, ref_value } = extractReference(commandArg);\n\nlet intent = null;\nlet needs_ai = false;\nlet confidence = 'rule';\n\nif (['START', 'HELP'].includes(command) || ['สวัสดี', 'hello', 'hi', 'hey'].includes(lower)) intent = 'START_HELP';\nelse if (command === 'SUPPORT') intent = 'CONTACT_SUPPORT';\nelse if (command === 'STATUS') intent = 'CHECK_STATUS';\nelse if (command === 'DETAIL') intent = 'GET_DETAILS';\nelse if (command === 'TABLE') intent = 'GET_TABLE';\nelse if (/ตาราง|table/i.test(text)) intent = 'GET_TABLE';\nelse if (/รายละเอียด|ข้อมูลทั้งหมด|detail|details|info/i.test(text)) intent = 'GET_DETAILS';\nelse if (/สถานะ|เช็ค|ติดตาม|status|track|progress|follow|ถึงไหน/i.test(text)) intent = 'CHECK_STATUS';\nelse if (/ยกเลิก|แก้ไข|เปลี่ยน|cancel|edit|change|modify|support/i.test(text)) intent = 'CONTACT_SUPPORT';\nelse if (ref_type && ref_value) { intent = 'CHECK_STATUS'; needs_ai = true; confidence = 'ai_fallback'; }\nelse intent = 'ASK_FOR_REFERENCE';\n\nif (!['START_HELP', 'CONTACT_SUPPORT'].includes(intent) && (!ref_type || !ref_value)) {\n  intent = 'ASK_FOR_REFERENCE';\n  needs_ai = false;\n}\n\nreturn [{\n  json: {\n    replyToken: event.replyToken,\n    userId: event.source?.userId || null,\n    chatInput: text,\n    command,\n    intent,\n    ref_type,\n    ref_value,\n    needs_ai,\n    confidence,\n    helpText: helpText()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -280,
+        160
+      ],
+      "id": "1553b433-2305-4958-afc9-c1018935c70d",
+      "name": "Parse Message"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "needs-ai",
+              "leftValue": "={{ $json.needs_ai }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -40,
+        160
+      ],
+      "id": "1f99df2e-e9f5-4665-a5f4-07f9a6acbebd",
+      "name": "Use AI Fallback?"
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemMessage": "Return minified JSON only. Classify Thai/English procurement bot messages. Allowed intents: CHECK_STATUS, GET_DETAILS, GET_TABLE, CONTACT_SUPPORT, ASK_FOR_REFERENCE, START_HELP. Keep provided ref_type/ref_value unless the user provides a clearer valid reference. Output schema: {\"intent\":\"...\",\"ref_type\":\"PR|PO|eProNo|null\",\"ref_value\":\"string|null\"}."
+        },
+        "promptType": "define",
+        "text": "=user_text: {{$json.chatInput}}\ncurrent_intent: {{$json.intent}}\nref_type: {{$json.ref_type}}\nref_value: {{$json.ref_value}}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        220,
+        20
+      ],
+      "id": "699279ae-ec8b-4c69-985d-7d4c0f0ca830",
+      "name": "AI Intent Classifier",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "model": "llama3.2:3b",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        220,
+        240
+      ],
+      "id": "4eb8dc6a-3ac7-43c3-9441-a4a7865f56c0",
+      "name": "Ollama Chat Model"
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Parse Message').first().json;\nconst raw = String($json.output || $json.text || '').trim();\n\nlet parsed = {};\ntry {\n  const start = raw.indexOf('{');\n  const end = raw.lastIndexOf('}');\n  const jsonText = start >= 0 && end >= 0 ? raw.slice(start, end + 1) : raw;\n  parsed = JSON.parse(jsonText);\n} catch (error) {\n  parsed = { intent: base.intent, ai_parse_error: true, raw_output: raw };\n}\n\nconst allowed = ['CHECK_STATUS', 'GET_DETAILS', 'GET_TABLE', 'CONTACT_SUPPORT', 'ASK_FOR_REFERENCE', 'START_HELP'];\nconst aiIntent = allowed.includes(parsed.intent) ? parsed.intent : base.intent;\n\nreturn [{\n  json: {\n    ...base,\n    intent: aiIntent,\n    ref_type: parsed.ref_type || parsed.reference_type || base.ref_type,\n    ref_value: parsed.ref_value || parsed.reference_value || base.ref_value,\n    ai_used: true,\n    ai_parse_error: Boolean(parsed.ai_parse_error),\n    ai_raw_output: raw\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        20
+      ],
+      "id": "c3ed4d61-dfee-425a-8064-680f12ef1891",
+      "name": "Normalize AI Result"
+    },
+    {
+      "parameters": {
+        "jsCode": "const demoRecords = [\n  {\n    Type: 'PR', PR_No: '2000000001', eProNo: 'AA12345678', PO_No: '',\n    Status: 'Pending Approval', Requester: 'Demo User A', Department: 'Procurement',\n    Vendor: 'Demo Vendor Co., Ltd.', Amount: 12500, Currency: 'THB',\n    Created_Date: '2026-05-01', Expected_Delivery: '2026-05-15',\n    Current_Step: 'Manager Approval', Remark: 'Waiting for approval'\n  },\n  {\n    Type: 'PR', PR_No: '2000000002', eProNo: 'AO123456789012', PO_No: '4500000001',\n    Status: 'Converted to PO', Requester: 'Demo User B', Department: 'IT',\n    Vendor: 'Cloud Demo Services', Amount: 89000, Currency: 'THB',\n    Created_Date: '2026-04-25', Expected_Delivery: '2026-05-20',\n    Current_Step: 'PO Issued', Remark: 'PO has been created'\n  },\n  {\n    Type: 'PO', PR_No: '2000000002', eProNo: 'AO123456789012', PO_No: '4500000001',\n    Status: 'Open', Requester: 'Demo User B', Department: 'IT',\n    Vendor: 'Cloud Demo Services', Amount: 89000, Currency: 'THB',\n    Created_Date: '2026-04-28', Expected_Delivery: '2026-05-20',\n    Current_Step: 'Waiting for delivery', Remark: 'Vendor confirmed delivery schedule'\n  }\n];\n\nconst fieldMap = { PR: 'PR_No', PO: 'PO_No', eProNo: 'eProNo' };\nconst field = fieldMap[$json.ref_type];\nconst record = field\n  ? demoRecords.find(r => String(r[field] || '').toUpperCase() === String($json.ref_value || '').toUpperCase())\n  : null;\n\nreturn [{ json: { ...$json, found: Boolean(record), record: record || null } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        160
+      ],
+      "id": "6cf2a6d2-f021-430d-9c31-258b9fa37508",
+      "name": "Lookup Demo Data"
+    },
+    {
+      "parameters": {
+        "jsCode": "function fmtAmount(value, currency) {\n  if (value === undefined || value === null || value === '') return '-';\n  return `${Number(value).toLocaleString('en-US')} ${currency || ''}`.trim();\n}\n\nfunction textMessage(text) {\n  return [{ type: 'text', text: String(text || 'ไม่พบข้อความตอบกลับ').slice(0, 4900) }];\n}\n\nfunction statusColor(status) {\n  const s = String(status || '').toLowerCase();\n  if (s.includes('complete') || s.includes('converted')) return '#1DB446';\n  if (s.includes('pending') || s.includes('waiting')) return '#F59E0B';\n  if (s.includes('open')) return '#3B82F6';\n  return '#6B7280';\n}\n\nfunction row(label, value) {\n  return {\n    type: 'box',\n    layout: 'horizontal',\n    spacing: 'sm',\n    contents: [\n      { type: 'text', text: label, size: 'sm', color: '#6B7280', flex: 2 },\n      { type: 'text', text: String(value || '-'), size: 'sm', color: '#111827', wrap: true, flex: 3 }\n    ]\n  };\n}\n\nfunction flexTable(r) {\n  const status = r.Status || '-';\n  return [{\n    type: 'flex',\n    altText: `ProcurePulse ${$json.ref_type || 'Document'} ${$json.ref_value || ''}`.trim(),\n    contents: {\n      type: 'bubble',\n      size: 'giga',\n      header: {\n        type: 'box',\n        layout: 'vertical',\n        paddingAll: '20px',\n        backgroundColor: '#0F172A',\n        contents: [\n          { type: 'text', text: 'ProcurePulse', weight: 'bold', size: 'xl', color: '#FFFFFF' },\n          { type: 'text', text: `${$json.ref_type}: ${$json.ref_value}`, size: 'sm', color: '#CBD5E1', margin: 'sm' }\n        ]\n      },\n      body: {\n        type: 'box',\n        layout: 'vertical',\n        spacing: 'md',\n        contents: [\n          {\n            type: 'box',\n            layout: 'vertical',\n            backgroundColor: statusColor(status),\n            cornerRadius: 'md',\n            paddingAll: '10px',\n            contents: [\n              { type: 'text', text: status, color: '#FFFFFF', weight: 'bold', align: 'center', wrap: true }\n            ]\n          },\n          { type: 'separator', margin: 'md' },\n          row('Type', r.Type),\n          row('PR No', r.PR_No),\n          row('PO No', r.PO_No),\n          row('eProNo', r.eProNo),\n          row('Requester', r.Requester),\n          row('Department', r.Department),\n          row('Vendor', r.Vendor),\n          row('Amount', fmtAmount(r.Amount, r.Currency)),\n          row('Created', r.Created_Date),\n          row('Delivery', r.Expected_Delivery),\n          row('Current Step', r.Current_Step),\n          row('Remark', r.Remark)\n        ]\n      },\n      footer: {\n        type: 'box',\n        layout: 'vertical',\n        contents: [\n          { type: 'text', text: 'Demo data only • GitHub portfolio safe', size: 'xs', color: '#9CA3AF', align: 'center' }\n        ]\n      }\n    }\n  }];\n}\n\nlet messages;\nconst r = $json.record;\n\nif ($json.intent === 'START_HELP') {\n  messages = textMessage($json.helpText);\n} else if ($json.intent === 'ASK_FOR_REFERENCE') {\n  messages = textMessage([\n    'กรุณาระบุเลข PR, PO หรือ eProNo ที่ต้องการตรวจสอบค่ะ',\n    '',\n    'ตัวอย่าง:',\n    '/status 2000000001',\n    '/detail 4500000001',\n    '/table AA12345678'\n  ].join('\\n'));\n} else if ($json.intent === 'CONTACT_SUPPORT') {\n  messages = textMessage([\n    'คำขอแก้ไข / ยกเลิก / เปลี่ยนข้อมูล ต้องให้ทีมที่เกี่ยวข้องตรวจสอบค่ะ',\n    '',\n    'กรุณาติดต่อทีม RPA / Procurement Support พร้อมระบุเลขเอกสารที่เกี่ยวข้อง',\n    $json.ref_value ? `Reference: ${$json.ref_type} ${$json.ref_value}` : ''\n  ].filter(Boolean).join('\\n'));\n} else if (!$json.found || !r) {\n  messages = textMessage([\n    `ไม่พบข้อมูล ${$json.ref_type || 'document'}${$json.ref_value ? `: ${$json.ref_value}` : ''}`,\n    '',\n    'กรุณาตรวจสอบเลขเอกสารอีกครั้ง หรือทดลองใช้ข้อมูล Demo:',\n    '/status 2000000001',\n    '/detail 4500000001',\n    '/table AA12345678'\n  ].join('\\n'));\n} else if ($json.intent === 'GET_TABLE' || $json.intent === 'GET_DETAILS') {\n  messages = flexTable(r);\n} else {\n  messages = textMessage([\n    `${$json.ref_type}: ${$json.ref_value}`,\n    `Status: ${r.Status || '-'}`,\n    `Current Step: ${r.Current_Step || '-'}`,\n    `Requester: ${r.Requester || '-'}`,\n    `Amount: ${fmtAmount(r.Amount, r.Currency)}`\n  ].join('\\n'));\n}\n\nconst maskedUserId = $json.userId ? `${String($json.userId).slice(0, 4)}***${String($json.userId).slice(-4)}` : null;\nconsole.log(JSON.stringify({\n  event: 'procurepulse_lookup',\n  userId: maskedUserId,\n  intent: $json.intent,\n  ref_type: $json.ref_type,\n  ref_value: $json.ref_value,\n  found: Boolean($json.found),\n  ai_used: Boolean($json.ai_used),\n  ai_parse_error: Boolean($json.ai_parse_error)\n}));\n\nreturn [{ json: { ...$json, messages } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        160
+      ],
+      "id": "73a56e16-24cc-44ca-8401-200d70762329",
+      "name": "Build LINE Message"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.line.me/v2/bot/message/reply",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.LINE_CHANNEL_ACCESS_TOKEN}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ replyToken: $json.replyToken, messages: $json.messages }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        160
+      ],
+      "id": "ea98ecee-77eb-4f34-bcdb-06ca093f6a7a",
+      "name": "Reply to LINE"
+    },
+    {
+      "parameters": {
+        "content": "ProcurePulse GitHub-ready demo\n\nHybrid approach:\n1) Rule-based parser for stable commands\n2) Ollama AI Agent fallback for ambiguous messages\n3) Demo lookup data only\n4) LINE Flex Message for /detail and /table\n\nSet LINE_CHANNEL_ACCESS_TOKEN before activation.",
+        "height": 260,
+        "width": 420
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -160
+      ],
+      "id": "95ec4c72-8cdb-44fa-8053-05d8f1f565ce",
+      "name": "README Note"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "LINE Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Message": {
+      "main": [
+        [
+          {
+            "node": "Use AI Fallback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use AI Fallback?": {
+      "main": [
+        [
+          {
+            "node": "AI Intent Classifier",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lookup Demo Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Intent Classifier": {
+      "main": [
+        [
+          {
+            "node": "Normalize AI Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Intent Classifier",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize AI Result": {
+      "main": [
+        [
+          {
+            "node": "Lookup Demo Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Demo Data": {
+      "main": [
+        [
+          {
+            "node": "Build LINE Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build LINE Message": {
+      "main": [
+        [
+          {
+            "node": "Reply to LINE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply to LINE": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "af4fdaa2-4e96-4efa-bfdc-df1a9004f1b2",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "portfolio"
+    },
+    {
+      "name": "demo-safe"
+    },
+    {
+      "name": "line-bot"
+    },
+    {
+      "name": "ollama"
+    },
+    {
+      "name": "flex-message"
+    }
+  ]
+}
